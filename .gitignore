@@ -1,0 +1,6 @@
+/target
+/dist
+/redshift-web.zip
+/.claude/decisions.tsv
+/.claude/todo.md
+/.claude/settings.local.json
