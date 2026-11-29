@@ -5,7 +5,6 @@ pub enum AppState {
     #[default]
     Title,
     Playing,
-    #[allow(dead_code)] // used from M1
     GameOver,
 }
 

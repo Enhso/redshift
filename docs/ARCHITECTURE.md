@@ -56,11 +56,25 @@ pub enum Pause { #[default] Running, Paused }
 #[derive(Component, Clone, Copy)]          pub struct Radius(pub f32);
 #[derive(Component, Clone, Copy, Default)] pub struct Perceived { pub beta: f32, pub alpha: f32 }
 
+#[derive(Component, Clone, Copy)]          pub struct Facing(pub Vec2);   // unit vector, player only
+#[derive(Component, Clone, Copy)]          pub struct Hp(pub u8);         // player and enemies
+#[derive(Component, Clone, Copy, Default)] pub struct Invuln(pub f32);    // seconds left, player only
+#[derive(Component, Clone, Copy)]          pub struct Life(pub f32);      // seconds left, bullets and debris
+#[derive(Component, Clone, Copy, Default)] pub struct Warmup(pub f32);    // seconds an enemy stays still after spawning
+
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EnemyKind { Drifter /* Diver, Gunner, Ghost arrive in M4 */ }
+
 #[derive(Resource, Default)]
 pub struct Intent { pub mv: Vec2, pub aim: Vec2 /* world point */, pub fire: bool, pub shift: bool }
+
+#[derive(Resource)]
+pub struct Rng(u64); // hand-written xorshift, seeded; the only randomness in sim
 ```
 
-- Marker components (`Player`, `Enemy`, later `PlayerBullet`, `EnemyBullet`, `Debris`, `Star`) use `#[require(Pos, PrevPos, Vel, ...)]` so a spawn site can't forget one.
+- Marker components (`Player`, `Enemy`, `PlayerBullet`, later `EnemyBullet`, `Debris`, `Star`) use `#[require(Pos, PrevPos, Vel, ...)]` so a spawn site can't forget one.
+- Per-kind numbers (speed, radius, HP, cost, first wave) live in one table in `tuning.rs`, looked up by `EnemyKind`. Behaviour is one exhaustive `match` on the kind, never scattered `if kind == ...` checks.
+- Collisions are brute-force circle overlaps on `Radius`. An enemy in `Warmup` neither moves nor deals contact damage, but can be shot.
 - `Intent` holds **levels only**: held booleans and current vectors, never `just_pressed` edges. Input runs in `Update` and sim runs in `FixedUpdate`, so an edge can be seen zero times or twice. Sim keeps any previous-step state it needs (for example, last step's `shift`, to detect the dash release) and measures charge time in fixed steps.
 - Exactly one writer fills `Intent`: the input system, or the autoplay bot when that is on. Tests set it directly.
 - `SimEvent` is one `Message` enum for discrete happenings (shot fired, hit, kill with `unseen`, dash, player hurt, wave start). View uses it for one-shot sounds and effects only.
@@ -92,6 +106,16 @@ pub struct Intent { pub mv: Vec2, pub aim: Vec2 /* world point */, pub fire: boo
 | cursor to world         | `Camera::viewport_to_world_2d(&GlobalTransform, Vec2)`                                               |
 
 The 2D feature group already includes `webgl2` and `default_font`. Wasm adds only `web`.
+
+## Autoplay harness (native, `dev` feature only)
+
+Setting `REDSHIFT_AUTOPLAY=<dir>` turns `cargo run --features dev` into a scripted run:
+
+- The bot is the only writer of `Intent` (the input system stands down). It orbits the arena centre, aims at the nearest enemy, holds fire, and restarts from Title and GameOver on its own.
+- It saves `<dir>/frame-<n>.png` at each frame in `REDSHIFT_SHOTS` (comma list, default `60,180,360`) and exits after the last screenshot is on disk.
+- `REDSHIFT_SEED` sets the sim seed; the default is fixed, so two runs match.
+
+Agents read the PNGs to check visual work. The repo `verify` skill drives this harness.
 
 ## Web
 

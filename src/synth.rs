@@ -1,7 +1,6 @@
 //! Pure sample generation and WAV encoding.
 
-use crate::tuning::{SAMPLE_RATE, TONE_HZ, TONE_SECS};
-
+#[allow(dead_code)] // used from M3
 /// Encode 16-bit mono PCM as a canonical 44-byte-header WAV file.
 pub fn wav_mono16(samples: &[i16], rate: u32) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
@@ -24,20 +23,6 @@ pub fn wav_mono16(samples: &[i16], rate: u32) -> Vec<u8> {
     out
 }
 
-/// A sine with a short linear fade at both ends so it does not click.
-pub fn test_tone() -> Vec<u8> {
-    let n = (SAMPLE_RATE as f32 * TONE_SECS) as usize;
-    let fade = (SAMPLE_RATE as f32 * 0.02) as usize;
-    let samples: Vec<i16> = (0..n)
-        .map(|i| {
-            let t = i as f32 / SAMPLE_RATE as f32;
-            let env = (i.min(n - 1 - i) as f32 / fade as f32).min(1.0);
-            ((std::f32::consts::TAU * TONE_HZ * t).sin() * env * 0.4 * i16::MAX as f32) as i16
-        })
-        .collect();
-    wav_mono16(&samples, SAMPLE_RATE)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -49,12 +34,5 @@ mod tests {
         assert_eq!(wav.len(), 44 + 8);
         assert_eq!(u32_at(4) as usize, wav.len() - 8);
         assert_eq!(u32_at(40), 8);
-    }
-
-    #[test]
-    fn tone_is_well_formed() {
-        let wav = test_tone();
-        let n = (SAMPLE_RATE as f32 * TONE_SECS) as usize;
-        assert_eq!(wav.len(), 44 + 2 * n);
     }
 }

@@ -2,16 +2,15 @@
 
 use bevy::{
     asset::RenderAssetUsages,
-    audio::AudioSource,
     camera::{OrthographicProjection, ScalingMode},
     post_process::bloom::Bloom,
     prelude::*,
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
+    window::PrimaryWindow,
 };
 
-use crate::sim::{Enemy, Intent, Player, Pos, PrevPos};
+use crate::sim::{Enemy, Facing, Intent, Invuln, Player, PlayerBullet, Pos, PrevPos, Radius};
 use crate::state::AppState;
-use crate::synth;
 use crate::tuning::*;
 
 #[derive(Resource)]
@@ -26,16 +25,20 @@ impl Plugin for ViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, (setup_camera, make_textures))
             .add_systems(OnEnter(AppState::Title), spawn_title)
+            .add_systems(OnEnter(AppState::GameOver), spawn_game_over)
             .add_systems(
                 Update,
                 (
-                    read_input,
+                    read_input.run_if(human_input),
                     title_click.run_if(in_state(AppState::Title)),
+                    game_over_click.run_if(in_state(AppState::GameOver)),
                     sync_transforms,
+                    orient_player,
                 ),
             )
             .add_observer(attach_player)
-            .add_observer(attach_enemy);
+            .add_observer(attach_enemy)
+            .add_observer(attach_bullet);
     }
 }
 
@@ -108,16 +111,34 @@ fn attach_player(add: On<Add<Player>>, tex: Res<Textures>, mut commands: Command
     ));
 }
 
-fn attach_enemy(add: On<Add<Enemy>>, tex: Res<Textures>, mut commands: Commands) {
+fn attach_enemy(
+    add: On<Add<Enemy>>,
+    tex: Res<Textures>,
+    radii: Query<&Radius>,
+    mut commands: Commands,
+) {
+    let radius = radii.get(add.entity).map_or(0.0, |r| r.0);
     commands.entity(add.entity).insert((
         Sprite {
             image: tex.circle.clone(),
             // Above 1.0 so a screenshot shows whether bloom works.
             color: Color::srgb(6.0, 1.2, 1.0),
-            custom_size: Some(Vec2::splat(ENEMY_RADIUS * 3.0)),
+            custom_size: Some(Vec2::splat(radius * 3.0)),
             ..default()
         },
         Transform::from_xyz(0.0, 0.0, 1.0),
+    ));
+}
+
+fn attach_bullet(add: On<Add<PlayerBullet>>, tex: Res<Textures>, mut commands: Commands) {
+    commands.entity(add.entity).insert((
+        Sprite {
+            image: tex.circle.clone(),
+            color: Color::srgb(2.0, 1.8, 0.6),
+            custom_size: Some(Vec2::splat(BULLET_RADIUS * 3.0)),
+            ..default()
+        },
+        Transform::from_xyz(0.0, 0.0, 1.5),
     ));
 }
 
@@ -131,7 +152,23 @@ fn sync_transforms(time: Res<Time<Fixed>>, mut q: Query<(&PrevPos, &Pos, &mut Tr
     }
 }
 
-fn read_input(keys: Res<ButtonInput<KeyCode>>, mut intent: ResMut<Intent>) {
+/// Autoplay's bot is the only `Intent` writer when it runs.
+#[cfg(feature = "dev")]
+fn human_input(bot: Option<Res<crate::autoplay::Bot>>) -> bool {
+    bot.is_none()
+}
+#[cfg(not(feature = "dev"))]
+fn human_input() -> bool {
+    true
+}
+
+fn read_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    camera: Single<(&Camera, &GlobalTransform), With<Camera2d>>,
+    mut intent: ResMut<Intent>,
+) {
     let axis = |neg: [KeyCode; 2], pos: [KeyCode; 2]| {
         keys.any_pressed(pos) as i8 as f32 - keys.any_pressed(neg) as i8 as f32
     };
@@ -145,34 +182,99 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, mut intent: ResMut<Intent>) {
             [KeyCode::KeyW, KeyCode::ArrowUp],
         ),
     );
+    intent.fire = mouse.pressed(MouseButton::Left);
+    let (camera, camera_tf) = *camera;
+    if let Some(world) = window
+        .cursor_position()
+        .and_then(|c| camera.viewport_to_world_2d(camera_tf, c).ok())
+    {
+        intent.aim = world;
+    }
 }
 
-fn spawn_title(mut commands: Commands) {
+/// Rotate the ship to its facing, and blink it while invulnerable.
+fn orient_player(mut q: Query<(&Facing, &Invuln, &mut Transform, &mut Visibility), With<Player>>) {
+    for (facing, invuln, mut tf, mut vis) in &mut q {
+        tf.rotation = Quat::from_rotation_z(Vec2::Y.angle_to(facing.0));
+        let off = invuln.0 > 0.0 && ((invuln.0 * 12.0) as u32).is_multiple_of(2);
+        *vis = if off {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+    }
+}
+
+/// A full-screen column of centred text lines (text, font size).
+fn menu(commands: &mut Commands, state: AppState, lines: &[(&str, f32)]) -> Entity {
     commands
         .spawn((
             Node {
                 width: percent(100),
                 height: percent(100),
+                flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
+                row_gap: px(16),
                 ..default()
             },
-            DespawnOnExit(AppState::Title),
+            DespawnOnExit(state),
         ))
-        .with_child(Text::new("Click to begin"));
+        .with_children(|root| {
+            for (text, size) in lines {
+                root.spawn((Text::new(*text), TextFont::from_font_size(*size)));
+            }
+        })
+        .id()
 }
 
-fn title_click(
-    mouse: Res<ButtonInput<MouseButton>>,
-    mut next: ResMut<NextState<AppState>>,
-    mut sources: ResMut<Assets<AudioSource>>,
-    mut commands: Commands,
-) {
+fn spawn_title(mut commands: Commands) {
+    menu(
+        &mut commands,
+        AppState::Title,
+        &[
+            ("REDSHIFT", 96.0),
+            (
+                "What moves away from you is gone. Remember where it went.",
+                24.0,
+            ),
+            ("WASD move    mouse aim    hold click to fire", 20.0),
+            ("Click to begin", 32.0),
+        ],
+    );
+}
+
+/// Seconds of `Time` at which the game-over screen appeared.
+#[derive(Component)]
+struct GameOverAt(f32);
+
+fn spawn_game_over(mut commands: Commands, time: Res<Time>) {
+    let root = menu(
+        &mut commands,
+        AppState::GameOver,
+        &[("GAME OVER", 72.0), ("Click to restart", 32.0)],
+    );
+    commands
+        .entity(root)
+        .insert(GameOverAt(time.elapsed_secs()));
+}
+
+fn title_click(mouse: Res<ButtonInput<MouseButton>>, mut next: ResMut<NextState<AppState>>) {
     if mouse.just_pressed(MouseButton::Left) {
         next.set(AppState::Playing);
-        let tone = sources.add(AudioSource {
-            bytes: synth::test_tone().into(),
-        });
-        commands.spawn((AudioPlayer::new(tone), PlaybackSettings::DESPAWN));
+    }
+}
+
+/// Clicks inside the first moments are ignored, so one held at death doesn't restart.
+fn game_over_click(
+    time: Res<Time>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    screen: Single<&GameOverAt>,
+    mut next: ResMut<NextState<AppState>>,
+) {
+    if mouse.just_pressed(MouseButton::Left)
+        && time.elapsed_secs() - screen.0 >= GAME_OVER_CLICK_DELAY_SECS
+    {
+        next.set(AppState::Playing);
     }
 }
